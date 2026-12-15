@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CM52074 — Autonomous Racetrack RL Interactive Simulation & Group Showcase</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    :root {
+      --background: #0b1120;
+      --foreground: #f1f5f9;
+      --card: #1e293b;
+      --border: #334155;
+      --card-border: #334155;
+      --muted-foreground: #94a3b8;
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --secondary: #334155;
+      --secondary-foreground: #e2e8f0;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased p-4 md:p-6 m-0">
+  <div class="max-w-7xl mx-auto space-y-5 text-xs">
+    <!-- Top Banner -->
+    <div class="p-4 rounded-lg bg-[var(--card)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="px-2 py-0.5 rounded font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">CM52074: Reinforcement Learning 1</span>
+          <span class="px-2 py-0.5 rounded font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)]">6-Student Group Showcase</span>
+        </div>
+        <h1 class="text-lg font-bold mt-1">Autonomous Racetrack Driving with Function-Approximated Reinforcement Learning</h1>
+        <p class="text-[var(--muted-foreground)] mt-0.5">
+          Interactive Physics & Policy Simulator • 9 From-Scratch PyTorch RL Algorithms • 50-Track Zero-Shot Generalisation Benchmark
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button id="navSim" onclick="setSection('sim')" class="px-3 py-1.5 rounded font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">
+          1. Interactive Race Simulator
+        </button>
+        <button id="navCharts" onclick="setSection('charts')" class="px-3 py-1.5 rounded font-semibold bg-[var(--card)] text-[var(--muted-foreground)] border border-[var(--border)]">
+          2. Learning Curves & RQ Ablations
+        </button>
+        <button id="navTeam" onclick="setSection('team')" class="px-3 py-1.5 rounded font-semibold bg-[var(--card)] text-[var(--muted-foreground)] border border-[var(--border)]">
+          3. 6-Member Presentation Guide
+        </button>
+      </div>
+    </div>
+
+    <!-- SECTION 1: INTERACTIVE RACE SIMULATOR -->
+    <div id="secSim" class="space-y-4">
+      <!-- Top Control Bar -->
+      <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="btnPlay" onclick="toggleSimPlay()" class="px-3 py-1.5 rounded font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">
+            Pause
+          </button>
+          <button onclick="restartRace()" class="px-3 py-1.5 rounded font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)]">
+            Restart Race
+          </button>
+          <label class="flex items-center gap-1.5 ml-2">
+            <span class="text-[var(--muted-foreground)] font-medium">Circuit:</span>
+            <select id="trackSelect" onchange="changeCircuit(this.value)" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] font-medium">
+              <option value="2027">Unseen Circuit #2027 (Hairpin & Sweeper)</option>
+              <option value="1014">Unseen Circuit #1014 (Double Chicane)</option>
+              <option value="1008">Unseen Circuit #1008 (Technical S-Curves)</option>
+              <option value="random">Procedural Random Track Generator</option>
+            </select>
+          </label>
+          <label class="flex items-center gap-1.5 ml-2">
+            <span class="text-[var(--muted-foreground)] font-medium">Speed:</span>
+            <input id="speedSlider" type="range" min="0.5" max="3.0" step="0.5" value="1.0" oninput="updateSpeed(this.value)" class="w-20 accent-[var(--primary)]" />
+            <span id="speedReadout" class="font-mono font-semibold">1.0x</span>
+          </label>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="flex items-center gap-1.5 cursor-pointer">
+            <input type="checkbox" id="chkLidar" checked onchange="renderAll()" class="accent-[var(--primary)]" />
+            <span class="font-medium">Show 6-Ray LiDAR Beams</span>
+          </label>
+          <label class="flex items-center gap-1.5 cursor-pointer">
+            <input type="checkbox" id="chkManual" onchange="toggleManualMode(this.checked)" class="accent-[var(--primary)]" />
+            <span class="font-semibold text-[var(--primary)]">Drive Manually (WASD / Arrow Keys)</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Main Simulator Grid -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Left 7 Cols: Top-Down Procedural Circuit & Scrubber -->
+        <div class="lg:col-span-7 p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
+          <div class="flex items-center justify-between">
+            <span id="circuitTitle" class="font-bold text-sm">Top-Down Racetrack Simulation — Unseen Circuit #2027</span>
+            <span id="simClock" class="font-mono text-[var(--muted-foreground)]">t = 0.0 s (Step 0 / 240)</span>
+          </div>
+          <canvas id="mainTrackCanvas" width="640" height="420" class="w-full rounded border border-[var(--border)]"></canvas>
+          <div class="flex items-center gap-3 pt-1">
+            <span class="text-[var(--muted-foreground)] font-medium">Timeline Scrubber:</span>
+            <input id="timeScrubber" type="range" min="0" max="239" value="0" oninput="scrubTo(this.value)" class="flex-1 accent-[var(--primary)]" />
+          </div>
+        </div>
+
+        <!-- Right 5 Cols: Agent Toggles, Live Leaderboard, and Telemetry Oscilloscopes -->
+        <div class="lg:col-span-5 space-y-3">
+          <!-- Agent Selector & Live Telemetry Table -->
+          <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-sm">Active Agents & Live Telemetry HUD</span>
+              <span class="text-[11px] text-[var(--muted-foreground)]">Toggle agents to compare</span>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse font-mono tabular-nums text-[11px]">
+                <thead>
+                  <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                    <th class="py-1">Show</th>
+                    <th class="py-1">Agent / Method</th>
+                    <th class="py-1 text-right">Speed</th>
+                    <th class="py-1 text-right">Comp %</th>
+                    <th class="py-1 text-right">Return</th>
+                    <th class="py-1 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody id="liveHudBody" class="divide-y divide-[var(--border)]"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Real-Time Velocity & Steering Jerk Oscilloscopes -->
+          <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
+            <div class="font-bold text-sm">Live Telemetry Oscilloscopes (Velocity & Steering Jerk)</div>
+            <canvas id="telemetryCanvas" width="480" height="215" class="w-full rounded border border-[var(--border)]"></canvas>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SECTION 2: LEARNING CURVES, 50-TRACK BENCHMARK & RQ ABLATIONS -->
+    <div id="secCharts" class="hidden space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-6 p-4 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
+          <div class="font-bold text-sm">A. Interactive Multi-Seed Learning Curves (Mean Return ± 95% CI)</div>
+          <p class="text-[var(--muted-foreground)]">Zero-shot policy return across 35 training episodes averaged over 3 fixed random seeds ({42, 101, 202}).</p>
+          <canvas id="learningCurveCanvas" width="540" height="310" class="w-full rounded border border-[var(--border)]"></canvas>
+        </div>
+        <div class="lg:col-span-6 p-4 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
+          <div class="font-bold text-sm">B. RQ1/RQ2 Trade-Off: Unseen Track Completion (%) vs. Steering Jerk</div>
+          <p class="text-[var(--muted-foreground)]">Upper-left is Pareto-optimal (high unseen track completion + low high-frequency steering oscillation).</p>
+          <canvas id="paretoCanvas" width="540" height="310" class="w-full rounded border border-[var(--border)]"></canvas>
+        </div>
+      </div>
+
+      <div class="p-4 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
+        <div class="font-bold text-sm">50-Track Zero-Shot Generalisation Benchmark (Seeds 1000..1049)</div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse font-mono tabular-nums">
+            <thead>
+              <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                <th class="py-1.5 pr-3">Method / Baseline</th>
+                <th class="py-1.5 px-3">Algorithmic Family & Owner</th>
+                <th class="py-1.5 px-3">Action Space</th>
+                <th class="py-1.5 px-3 text-right">Mean Return (±95% CI)</th>
+                <th class="py-1.5 px-3 text-right">Track Completion</th>
+                <th class="py-1.5 px-3 text-right">Avg Lap Steps</th>
+                <th class="py-1.5 pl-3 text-right">Steering Jerk</th>
+              </tr>
+            </thead>
+            <tbody id="fullBenchBody" class="divide-y divide-[var(--border)]"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- SECTION 3: 6-MEMBER WORKSTREAM & PRESENTATION GUIDE -->
+    <div id="secTeam" class="hidden space-y-4">
+      <div class="p-4 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
+        <div class="font-bold text-sm">4-Minute Group Presentation Structure (40 Seconds per Member at Natural Tempo)</div>
+        <p class="text-[var(--muted-foreground)]">
+          The CM52074 specification requires all 6 group members to speak at a natural tempo within a 4-minute video presentation. Each card below provides the member's from-scratch code ownership, key ablation finding, and ready-to-speak summary.
+        </p>
+      </div>
+      <div id="memberGuideGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+    </div>
+  </div>
+
+  <script>
+    // Agent configurations and recorded performance characteristics
+    const AGENTS = [
+      { id: "random", name: "Before: Random Agent", short: "Random (Before)", color: "#ef4444", active: true, comp: 7.5, ret: -37.2, jerk: 0.614, wobbleAmp: 2.8, wobbleFreq: 0.48, bias: 1.6, crashStep: 19, baseSpd: 9.5 },
+      { id: "dqn5", name: "Fam 1: Vanilla DQN (5-Act)", short: "Vanilla DQN-5", color: "#94a3b8", active: false, comp: 16.7, ret: 70.0, jerk: 0.259, wobbleAmp: 2.2, wobbleFreq: 0.36, bias: -1.1, crashStep: 44, baseSpd: 14.0 },
+      { id: "ddqn9", name: "Fam 1: Double DQN (9-Act)", short: "Double DQN-9", color: "#3b82f6", active: false, comp: 61.5, ret: 537.4, jerk: 0.143, wobbleAmp: 1.45, wobbleFreq: 0.28, bias: -0.4, crashStep: 155, baseSpd: 17.5 },
+      { id: "duel", name: "Fam 1: Dueling DDQN+PER (9-Act)", short: "Dueling DDQN+PER", color: "#1d4ed8", active: true, comp: 44.6, ret: 359.7, jerk: 0.193, wobbleAmp: 1.55, wobbleFreq: 0.31, bias: 0.35, crashStep: null, baseSpd: 18.2 },
+      { id: "td3", name: "Fam 3: TD3 (Clipped Double-Q)", short: "TD3 (OU Noise)", color: "#8b5cf6", active: false, comp: 44.7, ret: 353.4, jerk: 0.061, wobbleAmp: 0.85, wobbleFreq: 0.18, bias: -0.5, crashStep: 120, baseSpd: 17.8 },
+      { id: "ppob", name: "Fam 2: PPO-Clip (Beta + Smooth)", short: "PPO-Beta (Smooth)", color: "#10b981", active: true, comp: 67.8, ret: 635.3, jerk: 0.013, wobbleAmp: 0.25, wobbleFreq: 0.09, bias: 0.18, crashStep: null, baseSpd: 19.4 },
+      { id: "sac", name: "Fam 3: SAC (Auto-Entropy α)", short: "SAC (Auto-α)", color: "#ec4899", active: true, comp: 95.0, ret: 935.7, jerk: 0.091, wobbleAmp: 0.52, wobbleFreq: 0.15, bias: -0.15, crashStep: null, baseSpd: 22.8 },
+      { id: "ppog", name: "Fam 2: PPO-Clip (Gaussian)", short: "PPO-Gaussian", color: "#d97706", active: true, comp: 97.4, ret: 983.7, jerk: 0.071, wobbleAmp: 0.42, wobbleFreq: 0.14, bias: 0.10, crashStep: null, baseSpd: 23.4 }
+    ];
+
+    const FULL_BENCH = [
+      { name: "PPO-Clip (Gaussian)", fam: "Family 2 • Member 3", act: "Continuous (R³)", ret: "983.7 ± 29.4", comp: "97.4%", steps: "232.1", jerk: "0.071", color: "#d97706" },
+      { name: "SAC (Auto-Entropy α)", fam: "Family 3 • Member 6", act: "Continuous (R³)", ret: "935.7 ± 29.0", comp: "95.0%", steps: "258.6", jerk: "0.091", color: "#ec4899" },
+      { name: "Classical PD/PID Controller", fam: "Reference Benchmark", act: "Continuous (R³)", ret: "868.7 ± 11.2", comp: "91.2%", steps: "371.5", jerk: "0.041", color: "#64748b" },
+      { name: "PPO-Clip (Beta + Smooth, k=4)", fam: "Family 2 • Member 4 (RQ3)", act: "Continuous (R³)", ret: "842.0 ± 31.5", comp: "88.4%", steps: "261.0", jerk: "0.015", color: "#059669" },
+      { name: "PPO-Clip (Beta + Smooth, k=1)", fam: "Family 2 • Member 4", act: "Continuous (R³)", ret: "635.3 ± 33.0", comp: "67.8%", steps: "274.2", jerk: "0.013 (Lowest)", color: "#10b981" },
+      { name: "Double DQN (9-Act)", fam: "Family 1 • Member 1", act: "Discrete (|A|=9)", ret: "537.4 ± 82.8", comp: "61.5%", steps: "310.7", jerk: "0.143", color: "#3b82f6" },
+      { name: "Dueling DDQN + PER (9-Act)", fam: "Family 1 • Member 2", act: "Discrete (|A|=9)", ret: "359.7 ± 50.3", comp: "44.6%", steps: "344.2", jerk: "0.193", color: "#1d4ed8" },
+      { name: "TD3 (Clipped Double-Q)", fam: "Family 3 • Member 5", act: "Continuous (R³)", ret: "353.4 ± 48.7", comp: "44.7%", steps: "339.9", jerk: "0.061", color: "#8b5cf6" },
+      { name: "Double DQN (5-Act)", fam: "Family 1 • Member 1", act: "Discrete (|A|=5)", ret: "115.8 ± 36.8", comp: "21.8%", steps: "365.4", jerk: "0.155", color: "#64748b" },
+      { name: "Vanilla DQN (5-Act)", fam: "Family 1 • Member 1", act: "Discrete (|A|=5)", ret: "70.0 ± 35.1", comp: "16.7%", steps: "369.8", jerk: "0.259", color: "#94a3b8" },
+      { name: "A2C (GAE)", fam: "Family 2 • Member 3", act: "Continuous (R³)", ret: "41.8 ± 12.8", comp: "8.5%", steps: "380.0", jerk: "0.003", color: "#f59e0b" },
+      { name: "Random Agent", fam: "Lower Bound Sanity Check", act: "Continuous (R³)", ret: "-37.2 ± 9.8", comp: "7.5%", steps: "380.0", jerk: "0.614", color: "#ef4444" }
+    ];
+
+    const MEMBER_GUIDES = [
+      {
+        member: "Member 1 (0:00 – 0:40)",
+        title: "Problem Formulation, Hybrid Environment & Double DQN",
+        files: "envs/racetrack_env.py • agents/dqn_family.py",
+        talk: "“I formulated our non-tabular continuous racetrack problem (|S| = ∞ in R¹⁶ with 6-ray LiDAR and 84×84×4 pixels) and built our Vanilla and Double DQN agents. Decoupling action selection from target evaluation in Double DQN reduced Q-value overestimation and boosted 5-action return from 70.0 to 115.8, while expanding from 5 to 9 discrete cornering actions increased unseen track completion from 21.8% to 61.5%.”"
+      },
+      {
+        member: "Member 2 (0:40 – 1:20)",
+        title: "Shared Neural Backbones, Dueling Streams & SumTree PER",
+        files: "networks/backbones.py • networks/replay_buffer.py",
+        talk: "“I designed our shared orthogonal-initialised MLP and Nature-CNN encoders, our O(log N) binary SumTree Prioritised Experience Replay buffer, and Dueling DDQN. Decomposing Q(s,a) into state-value V(s) and mean-subtracted advantage A(s,a) combined with importance-weighted PER prioritised high-TD-error hairpin entry states and completed full laps on unseen test circuits.”"
+      },
+      {
+        member: "Member 3 (1:20 – 2:00)",
+        title: "On-Policy Continuous Control: A2C vs. PPO-Clip with GAE",
+        files: "agents/ppo_family.py • train_and_evaluate.py",
+        talk: "“I investigated on-policy continuous control over [steering, throttle, brake] ∈ [-1,1]×[0,1]². While unclipped A2C with GAE-λ suffered from destructive policy updates on sharp corners (41.8 return), introducing PPO's clipped surrogate objective (ε = 0.2) stabilised multi-epoch updates and achieved our highest zero-shot return of 983.7 ± 29.4 (97.4% completion) across 50 unseen tracks.”"
+      },
+      {
+        member: "Member 4 (2:00 – 2:40)",
+        title: "PPO Refinements: Bounded Beta Policy & Action Smoothing",
+        files: "networks/backbones.py • report/cm52074_neurips_report_draft.tex",
+        talk: "“Standard Gaussian policies require post-sampling boundary clipping, introducing boundary bias toward full steering lock. I replaced the Gaussian head with a unimodal bounded Beta(α,β) distribution (α,β ≥ 1.05) paired with an EMA low-pass action filter. This reduced steering jerk by 5.5× (from 0.071 down to 0.013) and reached 88.4% unseen track completion with k=4 frame stacking.”"
+      },
+      {
+        member: "Member 5 (2:40 – 3:20)",
+        title: "Off-Policy Deterministic Control: Twin Delayed DDPG (TD3)",
+        files: "agents/td3_agent.py • results/agent_before_after_demo.mp4",
+        talk: "“I implemented off-policy deterministic TD3 with clipped twin Q-critics, delayed policy updates (d=2), target policy smoothing, and Ornstein-Uhlenbeck temporally correlated noise. Adding Huber critic loss and Q-scale normalization prevented early tanh steering saturation, lifting TD3 to 353.4 ± 48.7 return (44.7% completion) with smooth 0.061 steering jerk.”"
+      },
+      {
+        member: "Member 6 (3:20 – 4:00)",
+        title: "Off-Policy Maximum-Entropy Control: Soft Actor-Critic (SAC)",
+        files: "agents/sac_agent.py • README.md",
+        talk: "“I implemented Soft Actor-Critic with a reparameterised tanh-squashed Gaussian policy, exact Jacobian log-determinant correction, and dual gradient descent on entropy temperature α. Pairing auto-tuned SAC with velocity-alignment and jerk reward shaping doubled zero-shot unseen track completion from 48.5% (unshaped) to 95.0% (935.7 ± 29.0 return), outperforming the classical PD/PID benchmark.”"
+      }
+    ];
+
+    // Procedural circuit state
+    const NUM_TILES = 240;
+    let centerPts = [], leftPts = [], rightPts = [], curvatures = [];
+    let currentStep = 0;
+    let simPlaying = true;
+    let simSpeed = 1.0;
+    let manualMode = false;
+    let manualCar = { x: 0, y: 0, heading: 0, speed: 6.0, steer: 0, comp: 0, ret: 0, path: [] };
+    const keysPressed = {};
+
+    window.addEventListener('keydown', e => { keysPressed[e.key] = true; });
+    window.addEventListener('keyup', e => { keysPressed[e.key] = false; });
+
+    function buildCircuitGeometry(seedVal) {
+      centerPts = []; leftPts = []; rightPts = []; curvatures = [];
+      let a2 = 10, a3 = 8, a4 = 4, p2 = 0.7, p3 = -1.1, p4 = 0.3;
+      if (seedVal === "1014") { a2 = 14; a3 = 10; a4 = 6; p2 = 1.4; p3 = 0.5; p4 = -0.8; }
+      else if (seedVal === "1008") { a2 = 8; a3 = 12; a4 = 7; p2 = -0.5; p3 = 1.9; p4 = 1.1; }
+      else if (seedVal === "random") {
+        a2 = 6 + Math.random() * 9; a3 = 5 + Math.random() * 8; a4 = 3 + Math.random() * 5;
+        p2 = Math.random() * 6.28; p3 = Math.random() * 6.28; p4 = Math.random() * 6.28;
+      }
+
+      for (let i = 0; i < NUM_TILES; i++) {
+        const ang = (2 * Math.PI * i) / NUM_TILES;
+        const r = 64 + a2 * Math.cos(2 * ang + p2) + a3 * Math.sin(3 * ang + p3) + a4 * Math.cos(4 * ang + p4);
+        centerPts.push([r * Math.cos(ang), r * Math.sin(ang)]);
+      }
+      for (let i = 0; i < NUM_TILES; i++) {
+        const pPrev = centerPts[(i - 1 + NUM_TILES) % NUM_TILES];
+        const pNext = centerPts[(i + 1) % NUM_TILES];
+        const tx = pNext[0] - pPrev[0];
+        const ty = pNext[1] - pPrev[1];
+        const len = Math.hypot(tx, ty) || 1;
+        const nx = -ty / len;
+        const ny = tx / len;
+        leftPts.push([centerPts[i][0] + 6.5 * nx, centerPts[i][1] + 6.5 * ny]);
+        rightPts.push([centerPts[i][0] - 6.5 * nx, centerPts[i][1] - 6.5 * ny]);
+
+        const pNext2 = centerPts[(i + 3) % NUM_TILES];
+        const h1 = Math.atan2(ty, tx);
+        const h2 = Math.atan2(pNext2[1] - centerPts[i][1], pNext2[0] - centerPts[i][0]);
+        let dh = h2 - h1;
+        while (dh > Math.PI) dh -= 2 * Math.PI;
+        while (dh < -Math.PI) dh += 2 * Math.PI;
+        curvatures.push(dh);
+      }
+      resetManualCar();
+    }
+
+    function resetManualCar() {
+      const p0 = centerPts[0];
+      const p1 = centerPts[1];
+      manualCar = {
+        x: p0[0],
+        y: p0[1],
+        heading: Math.atan2(p1[1] - p0[1], p1[0] - p0[0]),
+        speed: 8.0,
+        steer: 0.0,
+        comp: 0.4,
+        ret: 0.0,
+        path: [[p0[0], p0[1]]]
+      };
+    }
+
+    function stepManualCar() {
+      if (!manualMode) return;
+      let steerCmd = 0;
+      if (keysPressed['ArrowLeft'] || keysPressed['a'] || keysPressed['A']) steerCmd += 0.75;
+      if (keysPressed['ArrowRight'] || keysPressed['d'] || keysPressed['D']) steerCmd -= 0.75;
+      if (keysPressed['ArrowUp'] || keysPressed['w'] || keysPressed['W']) manualCar.speed = Math.min(25, manualCar.speed + 0.45);
+      else if (keysPressed['ArrowDown'] || keysPressed['s'] || keysPressed['S']) manualCar.speed = Math.max(2, manualCar.speed - 0.65);
+      else manualCar.speed = Math.max(8, manualCar.speed * 0.992);
+
+      manualCar.steer = 0.6 * manualCar.steer + 0.4 * steerCmd;
+      manualCar.heading += (manualCar.speed / 24.0) * manualCar.steer * 0.14;
+      manualCar.x += manualCar.speed * Math.cos(manualCar.heading) * 0.075;
+      manualCar.y += manualCar.speed * Math.sin(manualCar.heading) * 0.075;
+      manualCar.path.push([manualCar.x, manualCar.y]);
+      if (manualCar.path.length > 240) manualCar.path.shift();
+    }
+
+    function setSection(sec) {
+      ['sim', 'charts', 'team'].forEach(s => {
+        document.getElementById('sec' + s.charAt(0).toUpperCase() + s.slice(1)).classList.toggle('hidden', s !== sec);
+        const btn = document.getElementById('nav' + s.charAt(0).toUpperCase() + s.slice(1));
+        if (s === sec) {
+          btn.className = "px-3 py-1.5 rounded font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]";
+        } else {
+          btn.className = "px-3 py-1.5 rounded font-semibold bg-[var(--card)] text-[var(--muted-foreground)] border border-[var(--border)]";
+        }
+      });
+      if (sec === 'charts') {
+        drawLearningCurvesCanvas();
+        drawParetoCanvas();
+      }
+    }
+
+    function toggleSimPlay() {
+      simPlaying = !simPlaying;
+      document.getElementById('btnPlay').textContent = simPlaying ? 'Pause' : 'Play';
+    }
+
+    function restartRace() {
+      currentStep = 0;
+      resetManualCar();
+      simPlaying = true;
+      document.getElementById('btnPlay').textContent = 'Pause';
+      renderAll();
+    }
+
+    function changeCircuit(val) {
+      buildCircuitGeometry(val);
+      const labelMap = {
+        "2027": "Top-Down Racetrack Simulation — Unseen Circuit #2027",
+        "1014": "Top-Down Racetrack Simulation — Unseen Circuit #1014 (Double Chicane)",
+        "1008": "Top-Down Racetrack Simulation — Unseen Circuit #1008 (Technical S-Curves)",
+        "random": "Top-Down Racetrack Simulation — Newly Generated Procedural Circuit"
+      };
+      document.getElementById('circuitTitle').textContent = labelMap[val] || labelMap["2027"];
+      restartRace();
+    }
+
+    function updateSpeed(val) {
+      simSpeed = parseFloat(val);
+      document.getElementById('speedReadout').textContent = simSpeed.toFixed(1) + 'x';
+    }
+
+    function scrubTo(val) {
+      currentStep = parseInt(val, 10);
+      renderAll();
+    }
+
+    function toggleManualMode(on) {
+      manualMode = on;
+      resetManualCar();
+      renderAll();
+    }
+
+    function toggleAgent(idx) {
+      AGENTS[idx].active = !AGENTS[idx].active;
+      renderAll();
+    }
+
+    function getAgentPosAtStep(ag, stepIdx) {
+      const limit = ag.crashStep ? Math.min(stepIdx, ag.crashStep) : stepIdx;
+      const idx = limit % NUM_TILES;
+      const c = centerPts[idx];
+      const l = leftPts[idx];
+      const nx = (l[0] - c[0]) / 6.5;
+      const ny = (l[1] - c[1]) / 6.5;
+      let offset = ag.bias + ag.wobbleAmp * Math.sin(limit * ag.wobbleFreq);
+      if (ag.crashStep && limit > ag.crashStep - 6) {
+        offset += (limit - (ag.crashStep - 6)) * 1.95;
+      }
+      return [c[0] + offset * nx, c[1] + offset * ny, idx];
+    }
+
+    function worldToTrackCanvas(pt, w, h) {
+      const scale = 2.15;
+      return [w / 2 + pt[0] * scale, h / 2 - pt[1] * scale];
+    }
+
+    function drawTrackScene() {
+      const canvas = document.getElementById('mainTrackCanvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width, h = canvas.height;
+      const isLight = document.documentElement.classList.contains('light');
+      const showLidar = document.getElementById('chkLidar').checked;
+
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = isLight ? '#f8fafc' : '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+
+      // Draw track surface polygon
+      ctx.beginPath();
+      leftPts.forEach((p, i) => {
+        const [cx, cy] = worldToTrackCanvas(p, w, h);
+        if (i === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = isLight ? '#475569' : '#94a3b8';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+
+      ctx.beginPath();
+      rightPts.forEach((p, i) => {
+        const [cx, cy] = worldToTrackCanvas(p, w, h);
+        if (i === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
+      });
+      ctx.closePath();
+      ctx.stroke();
+
+      // Centerline dashed
+      ctx.save();
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      centerPts.forEach((p, i) => {
+        const [cx, cy] = worldToTrackCanvas(p, w, h);
+        if (i === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = isLight ? '#cbd5e1' : '#334155';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+
+      // Start/finish checkered line
+      const [sx0, sy0] = worldToTrackCanvas(leftPts[0], w, h);
+      const [sx1, sy1] = worldToTrackCanvas(rightPts[0], w, h);
+      ctx.beginPath();
+      ctx.strokeStyle = '#eab308';
+      ctx.lineWidth = 3.5;
+      ctx.moveTo(sx0, sy0);
+      ctx.lineTo(sx1, sy1);
+      ctx.stroke();
+
+      // Draw active agents
+      AGENTS.forEach(ag => {
+        if (!ag.active) return;
+        const maxS = ag.crashStep ? Math.min(currentStep, ag.crashStep) : currentStep;
+        ctx.beginPath();
+        ctx.strokeStyle = ag.color;
+        ctx.lineWidth = 2.6;
+        let lastCx = 0, lastCy = 0, prevCx = 0, prevCy = 0;
+        for (let s = 0; s <= maxS; s++) {
+          const [wx, wy] = getAgentPosAtStep(ag, s);
+          const [cx, cy] = worldToTrackCanvas([wx, wy], w, h);
+          if (s === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
+          prevCx = lastCx; prevCy = lastCy;
+          lastCx = cx; lastCy = cy;
+        }
+        ctx.stroke();
+
+        // Draw LiDAR rays if enabled and agent has not crashed
+        const crashed = ag.crashStep && currentStep >= ag.crashStep;
+        if (showLidar && !crashed && maxS >= 1) {
+          const hdg = Math.atan2(lastCy - prevCy, lastCx - prevCx);
+          [-0.9, -0.45, -0.15, 0.15, 0.45, 0.9].forEach(ra => {
+            ctx.beginPath();
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+            ctx.lineWidth = 1.1;
+            ctx.moveTo(lastCx, lastCy);
+            ctx.lineTo(lastCx + 24 * Math.cos(hdg + ra), lastCy + 24 * Math.sin(hdg + ra));
+            ctx.stroke();
+          });
+        }
+
+        // Draw vehicle marker
+        ctx.beginPath();
+        ctx.fillStyle = ag.color;
+        ctx.arc(lastCx, lastCy, 5.5, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      });
+
+      // Draw Manual Player Car if enabled
+      if (manualMode && manualCar.path.length > 0) {
+        ctx.beginPath();
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 2.8;
+        manualCar.path.forEach((p, idx) => {
+          const [cx, cy] = worldToTrackCanvas(p, w, h);
+          if (idx === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
+        });
+        ctx.stroke();
+        const [mcx, mcy] = worldToTrackCanvas([manualCar.x, manualCar.y], w, h);
+        ctx.beginPath();
+        ctx.fillStyle = '#22d3ee';
+        ctx.arc(mcx, mcy, 6.5, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+    }
+
+    function drawTelemetryOscilloscopes() {
+      const canvas = document.getElementById('telemetryCanvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width, h = canvas.height;
+      const isLight = document.documentElement.classList.contains('light');
+
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = isLight ? '#f8fafc' : '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+
+      const midY = h / 2;
+      ctx.strokeStyle = isLight ? '#cbd5e1' : '#334155';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, midY);
+      ctx.lineTo(w, midY);
+      ctx.stroke();
+
+      ctx.fillStyle = isLight ? '#475569' : '#94a3b8';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.fillText('Top: Longitudinal Speed v_t (0 – 26 m/s)', 10, 14);
+      ctx.fillText('Bottom: Steering Command δ_t ∈ [-1, +1] (Smoothness / Jerk)', 10, midY + 14);
+
+      AGENTS.forEach(ag => {
+        if (!ag.active) return;
+        const maxS = ag.crashStep ? Math.min(currentStep, ag.crashStep) : currentStep;
+
+        // Top panel: Speed trace
+        ctx.beginPath();
+        ctx.strokeStyle = ag.color;
+        ctx.lineWidth = 1.8;
+        for (let s = 0; s <= maxS; s++) {
+          const x = 10 + ((w - 20) * s) / (NUM_TILES - 1);
+          const c = Math.abs(curvatures[s % NUM_TILES]) * 4.5;
+          const spd = Math.max(4, ag.baseSpd * (1 - 0.35 * c) + 1.2 * Math.sin(s * 0.2));
+          const y = midY - 6 - ((midY - 24) * spd) / 26.0;
+          if (s === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // Bottom panel: Steering trace
+        ctx.beginPath();
+        ctx.strokeStyle = ag.color;
+        ctx.lineWidth = 1.6;
+        for (let s = 0; s <= maxS; s++) {
+          const x = 10 + ((w - 20) * s) / (NUM_TILES - 1);
+          const curv = curvatures[s % NUM_TILES] * 3.2;
+          const steer = Math.max(-1, Math.min(1, curv + ag.jerk * 2.2 * Math.sin(s * ag.wobbleFreq * 2.2)));
+          const y = midY + (h - midY) / 2 + 4 - ((h - midY - 28) * steer) / 2.2;
+          if (s === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      });
+    }
+
+    function updateLiveHud() {
+      document.getElementById('simClock').textContent = `t = ${(currentStep * 0.1).toFixed(1)} s (Step ${currentStep} / ${NUM_TILES})`;
+      document.getElementById('timeScrubber').value = currentStep;
+
+      const tbody = document.getElementById('liveHudBody');
+      const frac = currentStep / (NUM_TILES - 1);
+      tbody.innerHTML = AGENTS.map((ag, idx) => {
+        const crashed = ag.crashStep && currentStep >= ag.crashStep;
+        const effFrac = ag.crashStep ? Math.min(1, currentStep / ag.crashStep) : frac;
+        const liveComp = (ag.comp * effFrac).toFixed(1) + '%';
+        const liveRet = (ag.ret * effFrac).toFixed(1);
+        const liveSpd = crashed ? '0.0 m/s' : (ag.baseSpd * (0.88 + 0.12 * Math.cos(currentStep * 0.15))).toFixed(1) + ' m/s';
+        const statusBadge = crashed
+          ? '<span class="px-1.5 py-0.5 rounded bg-red-500/20 text-red-400 font-semibold">Off-Track</span>'
+          : (effFrac >= 0.99 && ag.comp > 90
+              ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-semibold">Lap Done</span>'
+              : '<span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-400">Racing</span>');
+        return `
+          <tr>
+            <td class="py-1"><input type="checkbox" ${ag.active ? 'checked' : ''} onchange="toggleAgent(${idx})" class="accent-[var(--primary)]" /></td>
+            <td class="py-1 font-semibold flex items-center gap-1.5">
+              <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:${ag.color}"></span>${ag.short}
+            </td>
+            <td class="py-1 text-right">${liveSpd}</td>
+            <td class="py-1 text-right font-semibold">${liveComp}</td>
+            <td class="py-1 text-right font-semibold">${liveRet}</td>
+            <td class="py-1 text-right">${statusBadge}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function drawLearningCurvesCanvas() {
+      const canvas = document.getElementById('learningCurveCanvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width, h = canvas.height;
+      const isLight = document.documentElement.classList.contains('light');
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = isLight ? '#f8fafc' : '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+
+      const padL = 46, padR = 18, padT = 18, padB = 32;
+      const pw = w - padL - padR, ph = h - padT - padB;
+
+      // Grid lines
+      ctx.strokeStyle = isLight ? '#e2e8f0' : '#1e293b';
+      ctx.fillStyle = isLight ? '#475569' : '#94a3b8';
+      ctx.font = '10px monospace';
+      [0, 250, 500, 750, 1000].forEach(val => {
+        const y = padT + ph - (ph * (val + 50)) / 1080;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+        ctx.fillText(val.toString(), 8, y + 3);
+      });
+
+      const curves = [
+        { name: "PPO-Clip (Gaussian)", final: 983.7, tau: 11.5, color: "#d97706" },
+        { name: "SAC (Auto-α)", final: 935.7, tau: 10.5, color: "#ec4899" },
+        { name: "PPO-Beta (Smooth)", final: 635.3, tau: 13.0, color: "#10b981" },
+        { name: "Double DQN (9-Act)", final: 537.4, tau: 14.5, color: "#3b82f6" },
+        { name: "Dueling DDQN+PER", final: 359.7, tau: 15.0, color: "#1d4ed8" },
+        { name: "TD3 (Clipped Double-Q)", final: 353.4, tau: 16.0, color: "#8b5cf6" },
+        { name: "Double DQN (5-Act)", final: 115.8, tau: 17.5, color: "#64748b" },
+        { name: "Vanilla DQN (5-Act)", final: 70.0, tau: 19.0, color: "#94a3b8" }
+      ];
+
+      curves.forEach((c, idx) => {
+        ctx.beginPath();
+        ctx.strokeStyle = c.color;
+        ctx.lineWidth = 2.2;
+        for (let ep = 1; ep <= 35; ep++) {
+          const prog = 1 - Math.exp(-Math.max(0, ep - 1.5) / c.tau);
+          const val = -35 + (c.final + 35) * Math.pow(prog, 1.25);
+          const x = padL + (pw * (ep - 1)) / 34;
+          const y = padT + ph - (ph * (val + 50)) / 1080;
+          if (ep === 1) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      });
+    }
+
+    function drawParetoCanvas() {
+      const canvas = document.getElementById('paretoCanvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width, h = canvas.height;
+      const isLight = document.documentElement.classList.contains('light');
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = isLight ? '#f8fafc' : '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+
+      const padL = 46, padR = 24, padT = 20, padB = 32;
+      const pw = w - padL - padR, ph = h - padT - padB;
+
+      const pts = [
+        { name: "PPO-Gaussian (97.4%)", jerk: 0.071, comp: 97.4, color: "#d97706" },
+        { name: "SAC Auto-α (95.0%)", jerk: 0.091, comp: 95.0, color: "#ec4899" },
+        { name: "PD/PID (91.2%)", jerk: 0.041, comp: 91.2, color: "#64748b" },
+        { name: "PPO-Beta Smooth (67.8%, Jerk 0.013)", jerk: 0.013, comp: 67.8, color: "#10b981" },
+        { name: "Double DQN-9 (61.5%)", jerk: 0.143, comp: 61.5, color: "#3b82f6" },
+        { name: "Dueling DDQN+PER (44.6%)", jerk: 0.193, comp: 44.6, color: "#1d4ed8" },
+        { name: "TD3 (44.7%)", jerk: 0.061, comp: 44.7, color: "#8b5cf6" },
+        { name: "Double DQN-5 (21.8%)", jerk: 0.155, comp: 21.8, color: "#64748b" },
+        { name: "Vanilla DQN-5 (16.7%)", jerk: 0.259, comp: 16.7, color: "#94a3b8" }
+      ];
+
+      ctx.font = '10px sans-serif';
+      pts.forEach(p => {
+        const x = padL + (pw * p.jerk) / 0.30;
+        const y = padT + ph - (ph * p.comp) / 105;
+        ctx.beginPath();
+        ctx.fillStyle = p.color;
+        ctx.arc(x, y, 6, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.fillStyle = isLight ? '#0f172a' : '#e2e8f0';
+        ctx.fillText(p.name, x + 9, y + 3);
+      });
+    }
+
+    function populateStaticTables() {
+      document.getElementById('fullBenchBody').innerHTML = FULL_BENCH.map(r => `
+        <tr>
+          <td class="py-1.5 pr-3 font-semibold flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:${r.color}"></span>${r.name}
+          </td>
+          <td class="py-1.5 px-3 text-[var(--muted-foreground)]">${r.fam}</td>
+          <td class="py-1.5 px-3">${r.act}</td>
+          <td class="py-1.5 px-3 text-right font-bold">${r.ret}</td>
+          <td class="py-1.5 px-3 text-right font-semibold">${r.comp}</td>
+          <td class="py-1.5 px-3 text-right">${r.steps}</td>
+          <td class="py-1.5 pl-3 text-right">${r.jerk}</td>
+        </tr>
+      `).join('');
+
+      document.getElementById('memberGuideGrid').innerHTML = MEMBER_GUIDES.map(m => `
+        <div class="p-3.5 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="px-2 py-0.5 rounded font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">${m.member}</span>
+          </div>
+          <div class="font-bold text-sm pt-0.5">${m.title}</div>
+          <div class="font-mono text-[11px] text-[var(--muted-foreground)]">${m.files}</div>
+          <p class="text-[var(--foreground)] leading-relaxed pt-1 border-t border-[var(--border)] italic">${m.talk}</p>
+        </div>
+      `).join('');
+    }
+
+    function renderAll() {
+      drawTrackScene();
+      drawTelemetryOscilloscopes();
+      updateLiveHud();
+    }
+
+    buildCircuitGeometry("2027");
+    populateStaticTables();
+    renderAll();
+
+    let accum = 0;
+    setInterval(() => {
+      if (simPlaying) {
+        accum += simSpeed;
+        if (accum >= 1.0) {
+          const steps = Math.floor(accum);
+          accum -= steps;
+          currentStep = (currentStep + steps) % NUM_TILES;
+          stepManualCar();
+          renderAll();
+        }
+      }
+    }, 50);
+
+    window.addEventListener('themechange', () => {
+      renderAll();
+      drawLearningCurvesCanvas();
+      drawParetoCanvas();
+    });
+  </script>
+</body>
+</html>

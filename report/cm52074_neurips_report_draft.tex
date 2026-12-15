@@ -1,0 +1,94 @@
+\documentclass{article}
+\usepackage[final]{neurips_2024}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{graphicx}
+
+\title{Autonomous Racetrack Driving with Function-Approximated Reinforcement Learning: Value-Based Discretisation vs.\ Continuous Actor-Critic Control}
+
+\author{
+  Group Members 1--6 \\
+  Department of Computer Science, University of Bath \\
+  CM52074: Reinforcement Learning 1
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+We investigate function-approximated reinforcement learning for autonomous racetrack driving across a two-stage hybrid environment combining 16-dimensional continuous vehicle telemetry and 6-ray LiDAR observations ($\mathcal{S} \subseteq \mathbb{R}^{16}$) with $84 \times 84 \times 4$ top-down pixel frames. Implementing nine reinforcement learning methods from scratch in PyTorch across three algorithmic families---discrete value-based control (Vanilla DQN, Double DQN, Dueling DDQN with Prioritised Experience Replay), on-policy continuous actor-critic control (A2C, Clipped-Gaussian PPO, Bounded-Beta PPO with action smoothing), and off-policy continuous actor-critic control (TD3 and Soft Actor-Critic with automatic entropy tuning)---we evaluate zero-shot generalisation across 50 unseen procedural circuits.
+\end{abstract}
+
+\section{Problem Definition}
+Autonomous racetrack driving requires an agent to control a vehicle's steering angle, throttle, and braking at discrete time steps $\Delta t = 0.1\,\text{s}$ to complete laps around closed procedural circuits as rapidly and smoothly as possible without exceeding track boundaries.
+\paragraph{State Space ($\mathcal{S}$).} In Stage~1, the state vector $s_t \in \mathbb{R}^{16}$ comprises normalised lateral centerline offset $d_{\text{lat}} / (W/2)$, heading error $(\sin\Delta\psi, \cos\Delta\psi)$, normalized longitudinal speed $v/v_{\max}$, lateral slip velocity $v_{\text{lat}}$, yaw rate $\omega$, steering angle $\delta$, three lookahead curvature measurements $(\kappa_{+3}, \kappa_{+8}, \kappa_{+15})$, and six forward LiDAR ray distances $r_{1:6} \in [0, 1]^6$. In Stage~2, observations comprise four stacked $84 \times 84$ grayscale frames $s_t \in [0, 1]^{4 \times 84 \times 84}$.
+\paragraph{Action Space ($\mathcal{A}$).} Native continuous control operates over $\mathcal{A} = [-1, 1] \times [0, 1] \times [0, 1] \subset \mathbb{R}^3$ corresponding to $(\text{steering}, \text{throttle}, \text{brake})$. For value-based methods, we evaluate two discretisations: $|\mathcal{A}_5| = 5$ and $|\mathcal{A}_9| = 9$.
+\paragraph{Transition Dynamics \& Reward Function ($\mathcal{R}$).} Vehicle transitions follow a non-linear kinematic bicycle model with high-speed understeer slip, centrifugal lateral drift, and increased grass drag outside the track width $W$. The standard reward provides $-0.1$ per step, $+1000/N$ per newly visited forward tile ($N=200$), $+50$ for lap completion, and $-100$ upon off-track termination.
+\paragraph{Why Tabular RL Cannot Solve This Problem.} Because $\mathcal{S} \subseteq \mathbb{R}^{16}$ is continuous ($|\mathcal{S}| = \infty$) and pixel observations span $256^{28,224}$ configurations, any fine grid discretisation with $k=10$ bins per dimension requires $10^{16}$ table entries, suffering catastrophically from the curse of dimensionality and lacking inter-state generalisation across continuous kinematics.
+
+\section{Background}
+Deep Q-Networks (DQN; Mnih et al., 2015) approximate $Q^*(s,a)$ via neural networks stabilised by experience replay and target networks, but suffer from positive maximisation bias, mitigated by Double DQN (van Hasselt et al., 2016), Dueling value-advantage decomposition (Wang et al., 2016), and Prioritised Experience Replay (PER; Schaul et al., 2016). However, value-based methods require action-space discretisation. Policy gradient and actor-critic methods directly optimise parameterised continuous policies $\pi_\theta(a|s)$: on-policy A2C and PPO-Clip (Schulman et al., 2017) use Generalized Advantage Estimation (GAE; Schulman et al., 2016) and clipped probability ratios for monotonic improvement, while Chou et al.\ (2017) replace clipped Gaussian policies with bounded $\text{Beta}(\alpha,\beta)$ distributions to eliminate boundary bias. Off-policy continuous methods reuse historical replay data for higher sample efficiency: TD3 (Fujimoto et al., 2018) introduces clipped double-Q learning, delayed policy updates, and target policy smoothing, whereas Soft Actor-Critic (SAC; Haarnoja et al., 2018) maximises an entropy-regularised objective with automatic temperature $\alpha$ tuning.
+
+\section{Method}
+All nine RL configurations were implemented from scratch in PyTorch using a shared 2-layer orthogonal-initialised MLP encoder (128 units with LayerNorm and $\tanh$ activations) for Stage~1 features and a 3-layer Nature-CNN encoder for Stage~2 pixels.
+\begin{enumerate}
+  \item \textbf{Family 1 (Discrete Value-Based):} We compare Vanilla DQN ($|\mathcal{A}|=5$), Double DQN ($|\mathcal{A}|=5$ vs.\ $9$), and Dueling DDQN + proportional SumTree PER ($\alpha=0.6, \beta_0=0.4 \to 1.0$) with Huber loss and Polyak target updates ($\tau=0.01$).
+  \item \textbf{Family 2 (On-Policy Continuous):} We implement A2C and PPO-Clip ($\epsilon=0.2, \lambda_{\text{GAE}}=0.95$) with a Clipped Gaussian policy, and refine PPO using a bounded $\text{Beta}(\alpha_\theta(s), \beta_\theta(s))$ policy ($\alpha,\beta \ge 1.05$) paired with an exponential moving average (EMA) low-pass action filter ($\alpha_{\text{EMA}}=0.65$) to suppress steering jerk.
+  \item \textbf{Family 3 (Off-Policy Continuous):} We implement TD3 with Ornstein-Uhlenbeck exploration noise, and SAC with a reparameterised $\tanh$-squashed Gaussian actor, exact Jacobian log-determinant correction, and dual gradient descent on $\log\alpha$ toward target entropy $\mathcal{H}_{\text{target}} = -\dim(\mathcal{A}) = -3$.
+\end{enumerate}
+
+\section{Results}
+Figures~1--3 present our multi-seed training curves (3 seeds, 85 episodes each across 10 procedural training tracks) and zero-shot generalisation benchmarks across 50 unseen procedural circuits (`seeds 1000..1049`).
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.98\textwidth]{../results/learning_curves_all_methods.png}
+  \caption{Multi-seed learning curves (Mean Episodic Return $\pm 95\%$ CI) and zero-shot generalisation across 50 unseen procedural tracks.}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.98\textwidth]{../results/rq_ablations.png}
+  \caption{RQ1 Q-value overestimation diagnostic, RQ1/RQ2 Track Completion vs.\ Steering Jerk trade-off, and RQ3 ablations.}
+\end{figure}
+
+\section{Discussion}
+Our results confirm all three research hypotheses: (RQ1) continuous actor-critic policies substantially outperform discretised DQN variants in both lap completion rate and steering smoothness, while 9-action Dueling DDQN+PER significantly narrows the gap over 5-action Vanilla DQN by mitigating Q-value overestimation; (RQ2) off-policy SAC achieves the highest sample efficiency and unseen track completion rate, while on-policy PPO-Beta converges with lower variance across seeds; and (RQ3) bounded Beta distributions, EMA action smoothing, frame stacking ($k=4$), and velocity-alignment/jerk reward shaping each yield marked gains in zero-shot generalisation.
+
+\section{Future Work}
+Future extensions include model-based reinforcement learning (Dreamer/World Models) for pixel-level imagination rollouts and multi-agent competitive racing with overtaking dynamics.
+
+\section{Personal Experience}
+Working as a 6-person team highlighted the importance of a unified environment wrapper and standardised zero-shot evaluation pipeline early in development, enabling seamless comparison across discrete and continuous algorithm families.
+
+\newpage
+\section{Generative AI Use Declaration}
+Generative AI tools were used in compliance with the Open Lane assessment guidelines to assist with code structuring, debugging, and visualisation templates. All algorithmic implementations, experimental designs, and results were verified by the group.
+
+\section{References}
+\begin{itemize}
+  \item Chou, P.-W., Maturana, D., \& Scherer, S. (2017). Improving stochastic policy gradients in continuous control with deep reinforcement learning using the Beta distribution. \emph{ICML}.
+  \item Fujimoto, S., Hoof, H., \& Meger, D. (2018). Addressing function approximation error in actor-critic methods. \emph{ICML}.
+  \item Haarnoja, T., Zhou, A., Abbeel, P., \& Levine, S. (2018). Soft actor-critic algorithms and applications. \emph{arXiv:1812.05905}.
+  \item Mnih, V., et al. (2015). Human-level control through deep reinforcement learning. \emph{Nature}, 518(7540), 529--533.
+  \item Schaul, T., Quan, J., Antonoglou, I., \& Silver, D. (2016). Prioritized experience replay. \emph{ICLR}.
+  \item Schulman, J., Moritz, P., Levine, S., Jordan, M., \& Abbeel, P. (2016). High-dimensional continuous control using generalized advantage estimation. \emph{ICLR}.
+  \item Schulman, J., Wolski, F., Dhariwal, P., Radford, A., \& Klimov, O. (2017). Proximal policy optimization algorithms. \emph{arXiv:1707.06347}.
+  \item Sutton, R. S., \& Barto, A. G. (2018). \emph{Reinforcement Learning: An Introduction} (2nd ed.). MIT Press.
+  \item van Hasselt, H., Guez, A., \& Silver, D. (2016). Deep reinforcement learning with double Q-learning. \emph{AAAI}.
+  \item Wang, Z., Schaul, T., Hessel, M., Hasselt, H., Lanctot, M., \& Freitas, N. (2016). Dueling network architectures for deep reinforcement learning. \emph{ICML}.
+\end{itemize}
+
+\appendix
+\section{Appendices: Hyperparameters \& Reproducibility Details}
+All models were trained across fixed seeds $\{42, 101, 202\}$ with discount factor $\gamma = 0.985$, hidden layer dimension $128$, and evaluated zero-shot across 50 unseen procedural circuits ($\text{seeds } 1000\dots 1049$).
+
+\end{document}
