@@ -161,7 +161,9 @@ class GaussianActorCritic(nn.Module):
         value = self.critic_head(self.critic_encoder(obs)).squeeze(-1)
         return dist, value
 
-    def act(self, obs: torch.Tensor, deterministic: bool = False) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def act(
+        self, obs: torch.Tensor, deterministic: bool = False
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         dist, value = self.get_dist_and_value(obs)
         raw_action = dist.mean if deterministic else dist.sample()
         log_prob = dist.log_prob(raw_action).sum(dim=-1)

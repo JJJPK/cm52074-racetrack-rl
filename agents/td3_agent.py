@@ -103,6 +103,7 @@ class TD3Agent:
             action_dim=action_dim,
             discrete_action=False,
             device=device,
+            seed=seed,
         )
         self.ou_noise = OrnsteinUhlenbeckNoise(action_dim, sigma=expl_sigma, seed=seed)
 
@@ -141,7 +142,7 @@ class TD3Agent:
         self.buffer.add(obs, action, float(reward), next_obs, done)
 
     def update(self) -> Dict[str, float]:
-        if self.buffer.size < max(self.batch_size, 256):
+        if self.buffer.size < max(self.batch_size, 512):
             return {}
 
         self.total_it += 1
@@ -171,12 +172,7 @@ class TD3Agent:
 
         actor_loss_val = 0.0
         if self.total_it % self.policy_delay == 0:
-            pi_acts = self.actor(obs)
-            q_pi = self.critic.q1_only(obs, pi_acts)
-            with torch.no_grad():
-                q_filter = (current_q1.detach() >= q_pi.detach() - 0.05).float().unsqueeze(-1)
-                lmbda = 0.5 / (q_pi.abs().mean().detach() + 1e-3)
-            actor_loss = -lmbda * q_pi.mean() + 2.0 * (q_filter * (pi_acts - acts).pow(2)).mean()
+            actor_loss = -self.critic.q1_only(obs, self.actor(obs)).mean()
             self.actor_opt.zero_grad()
             actor_loss.backward()
             nn.utils.clip_grad_norm_(self.actor.parameters(), max_norm=5.0)

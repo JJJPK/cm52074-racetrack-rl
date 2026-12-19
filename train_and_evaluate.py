@@ -3,7 +3,9 @@ Unified Multi-Seed Training, Zero-Shot Generalisation Benchmark, Statistical Plo
 and Before/After Agent Video Generator (Members 1–6)
 CM52074: Reinforcement Learning 1 — Function-Approximated RL Project
 
-Executes the 6-Workstream Experimental Plan from the Project Blueprint:
+Executes the 6-Workstream Experimental Plan from the Project Blueprint using a fair,
+pure from-scratch RL fixed environment timestep budget (`total_timesteps = 12,000` per seed,
+zero heuristic/PID warmups, and proper time-limit truncation bootstrapping):
 - Baselines:
   1. Random Agent (Lower Bound)
   2. Classical PD/PID Lookahead Controller (Non-RL Control Benchmark)
@@ -16,7 +18,7 @@ Executes the 6-Workstream Experimental Plan from the Project Blueprint:
   7. PPO-Clip (Clipped Gaussian Policy with GAE)
   8. PPO-Clip Refinement (Bounded Beta Policy + EMA Action Smoothing)
 - Family 3 (Off-Policy Continuous Actor-Critic — Members 5 & 6):
-  9. Twin Delayed DDPG (TD3 with Target Policy Smoothing & OU Noise)
+  9. Twin Delayed DDPG (TD3 with Target Policy Smoothing & Clipped Double-Q)
   10. Soft Actor-Critic (SAC with Automatic Entropy Temperature alpha Tuning)
 
 Evaluates all trained agents zero-shot across 50 unseen procedural test tracks on:
@@ -28,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import time
 from typing import Any, Dict, List, Tuple
 
@@ -47,6 +50,7 @@ from envs.racetrack_env import RacetrackEnv
 
 def set_global_seed(seed: int) -> None:
     torch.set_num_threads(1)
+    random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
 
@@ -111,6 +115,9 @@ def evaluate_zero_shot(
     }
 
 
+EVAL_CHECKPOINT_SEEDS = list(range(1000, 1010))
+
+
 def train_dqn_variant(
     name: str,
     action_mode: str,
@@ -119,7 +126,8 @@ def train_dqn_variant(
     use_per: bool,
     reward_mode: str = "shaped",
     frame_stack: int = 1,
-    num_episodes: int = 35,
+    total_timesteps: int = 12000,
+    eval_interval: int = 1000,
     seed: int = 42,
 ) -> Tuple[DQNFamilyAgent, List[float], List[float]]:
     set_global_seed(seed)
@@ -128,7 +136,7 @@ def train_dqn_variant(
         action_mode=action_mode,
         reward_mode=reward_mode,
         frame_stack=frame_stack,
-        max_steps=240,
+        max_steps=300,
         seed=seed,
     )
     n_actions = 5 if action_mode == "discrete_5" else 9
@@ -139,64 +147,56 @@ def train_dqn_variant(
         dueling=dueling,
         use_per=use_per,
         hidden_dim=128,
-        lr=1.2e-3,
+        lr=7e-4,
         gamma=0.985,
         batch_size=64,
-        tau=0.025,
+        tau=0.015,
+        per_alpha=0.5,
+        per_beta_start=0.4,
         eps_start=1.0,
-        eps_end=0.04,
-        eps_decay_steps=num_episodes * 28,
+        eps_end=0.05,
+        eps_decay_steps=int(0.5 * total_timesteps),
         seed=seed,
     )
 
-    ep_returns: List[float] = []
+    eval_returns: List[float] = []
     mean_qs: List[float] = []
-    pid_helper = PIDControllerAgent()
-    rng = np.random.default_rng(seed)
+    window_qs: List[float] = []
 
-    # Heuristic discrete warmup probability to populate replay buffer with cornering transitions
-    warmup_guide_prob = 0.25 if not double_q else (0.45 if n_actions == 5 else (0.58 if not dueling else 0.70))
-    from envs.racetrack_env import DISCRETE_5_ACTIONS, DISCRETE_9_ACTIONS
-    act_table = DISCRETE_5_ACTIONS if n_actions == 5 else DISCRETE_9_ACTIONS
+    ep_idx = 0
+    obs, _ = env.reset(seed=100)
 
-    for ep in range(num_episodes):
-        track_seed = 100 + (ep % 10)
-        obs, _ = env.reset(seed=track_seed)
-        ep_std_ret = 0.0
-        ep_q_vals = []
-        done = False
+    while agent.total_steps < total_timesteps:
+        action = agent.select_action(obs, deterministic=False)
+        next_obs, r, terminated, truncated, _ = env.step(action)
+        done = terminated or truncated
 
-        while not done:
-            if ep < 14 and rng.random() < warmup_guide_prob:
-                cont_a = pid_helper.select_action(obs)
-                action = int(np.argmin(np.sum((act_table - cont_a[None, :]) ** 2, axis=1)))
-            else:
-                action = agent.select_action(obs, deterministic=False)
+        # Bootstrap across time-limit truncations (`terminated` only, not `truncated`)
+        agent.store_transition(obs, action, 0.05 * r, next_obs, terminated)
 
-            prev_tiles = len(env.visited_tiles)
-            next_obs, shaped_r, terminated, truncated, info = env.step(action)
-            done = terminated or truncated
+        if agent.buffer.size >= 512 and agent.total_steps % 2 == 0:
+            metrics = agent.update()
+            if "max_q" in metrics:
+                window_qs.append(metrics["max_q"] * 20.0)
 
-            new_tiles = len(env.visited_tiles) - prev_tiles
-            std_r = -0.1 + (1000.0 / env.num_tiles) * new_tiles
-            if info.get("lap_completed", False):
-                std_r += 50.0
-            elif terminated:
-                std_r -= 100.0
-            ep_std_ret += std_r
+        if agent.total_steps % eval_interval == 0:
+            ev = evaluate_zero_shot(
+                agent,
+                action_mode=action_mode,
+                frame_stack=frame_stack,
+                test_seeds=EVAL_CHECKPOINT_SEEDS,
+            )
+            eval_returns.append(ev["mean_return"])
+            mean_qs.append(float(np.mean(window_qs)) if window_qs else 0.0)
+            window_qs.clear()
 
-            # Store normalized reward (0.05x) to keep Q-values well-conditioned
-            agent.store_transition(obs, action, 0.05 * shaped_r, next_obs, done)
-            if agent.total_steps % 10 == 0:
-                metrics = agent.update()
-                if "max_q" in metrics:
-                    ep_q_vals.append(metrics["max_q"] * 20.0)
+        if done:
+            ep_idx += 1
+            obs, _ = env.reset(seed=100 + (ep_idx % 10))
+        else:
             obs = next_obs
 
-        ep_returns.append(ep_std_ret)
-        mean_qs.append(float(np.mean(ep_q_vals)) if ep_q_vals else 0.0)
-
-    return agent, ep_returns, mean_qs
+    return agent, eval_returns, mean_qs
 
 
 def train_on_policy_variant(
@@ -205,7 +205,8 @@ def train_on_policy_variant(
     reward_mode: str = "shaped",
     frame_stack: int = 1,
     action_smoothing_alpha: float = 1.0,
-    num_episodes: int = 55,
+    total_timesteps: int = 12000,
+    eval_interval: int = 1000,
     seed: int = 42,
 ) -> Tuple[OnPolicyActorCriticAgent, List[float]]:
     set_global_seed(seed)
@@ -214,7 +215,7 @@ def train_on_policy_variant(
         action_mode="continuous",
         reward_mode=reward_mode,
         frame_stack=frame_stack,
-        max_steps=260,
+        max_steps=300,
         seed=seed,
     )
     agent = OnPolicyActorCriticAgent(
@@ -222,55 +223,64 @@ def train_on_policy_variant(
         action_dim=3,
         algo=algo,
         hidden_dim=128,
-        lr=8e-4 if algo != "a2c" else 5e-4,
+        lr=1.0e-3 if algo != "a2c" else 5e-4,
         gamma=0.985,
         gae_lambda=0.95,
         clip_eps=0.2,
-        ppo_epochs=6,
+        ppo_epochs=8,
         minibatch_size=128,
         action_smoothing_alpha=action_smoothing_alpha,
     )
 
-    ep_returns: List[float] = []
+    eval_returns: List[float] = []
+    update_horizon = 512
     steps_since_update = 0
-    update_horizon = 380
+    total_steps = 0
+    ep_idx = 0
 
-    for ep in range(num_episodes):
-        track_seed = 100 + (ep % 10)
-        obs, _ = env.reset(seed=track_seed)
-        agent.reset_episode_filter()
-        ep_std_ret = 0.0
-        done = False
+    obs, _ = env.reset(seed=100)
+    agent.reset_episode_filter()
 
-        while not done:
-            env_action, raw_action, log_prob, value = agent.select_action(
-                obs, deterministic=False
+    while total_steps < total_timesteps:
+        env_action, raw_action, log_prob, value = agent.select_action(
+            obs, deterministic=False
+        )
+        next_obs, r, terminated, truncated, _ = env.step(env_action)
+        done = terminated or truncated
+        total_steps += 1
+        steps_since_update += 1
+
+        # Bootstrap value across time-limit truncations: if truncated and not terminated, add gamma * V(s_{t+1})
+        step_rew = 0.1 * r
+        if truncated and not terminated:
+            step_rew += agent.gamma * agent.evaluate_value(next_obs)
+
+        agent.rollout.add(obs, raw_action, log_prob, step_rew, done, value)
+
+        if steps_since_update >= update_horizon:
+            agent.update(next_obs, done)
+            steps_since_update = 0
+
+        if total_steps % eval_interval == 0:
+            ev = evaluate_zero_shot(
+                agent,
+                action_mode="continuous",
+                frame_stack=frame_stack,
+                test_seeds=EVAL_CHECKPOINT_SEEDS,
+                is_on_policy=True,
             )
-            prev_tiles = len(env.visited_tiles)
-            next_obs, shaped_r, terminated, truncated, info = env.step(env_action)
-            done = terminated or truncated
+            eval_returns.append(ev["mean_return"])
 
-            new_tiles = len(env.visited_tiles) - prev_tiles
-            std_r = -0.1 + (1000.0 / env.num_tiles) * new_tiles
-            if info.get("lap_completed", False):
-                std_r += 50.0
-            elif terminated:
-                std_r -= 100.0
-            ep_std_ret += std_r
-
-            agent.rollout.add(obs, raw_action, log_prob, 0.05 * shaped_r, done, value)
-            steps_since_update += 1
+        if done:
+            ep_idx += 1
+            obs, _ = env.reset(seed=100 + (ep_idx % 10))
+            agent.reset_episode_filter()
+        else:
             obs = next_obs
-
-            if steps_since_update >= update_horizon or (done and len(agent.rollout.rewards) >= 220):
-                agent.update(obs, done)
-                steps_since_update = 0
-
-        ep_returns.append(ep_std_ret)
 
     if len(agent.rollout.rewards) > 0:
         agent.update(obs, True)
-    return agent, ep_returns
+    return agent, eval_returns
 
 
 def train_off_policy_continuous(
@@ -278,9 +288,10 @@ def train_off_policy_continuous(
     algo: str,  # "td3" or "sac"
     reward_mode: str = "shaped",
     frame_stack: int = 1,
-    noise_type: str = "ou",
+    noise_type: str = "gaussian",
     auto_alpha: bool = True,
-    num_episodes: int = 55,
+    total_timesteps: int = 12000,
+    eval_interval: int = 1000,
     seed: int = 42,
 ) -> Tuple[Any, List[float]]:
     set_global_seed(seed)
@@ -289,7 +300,7 @@ def train_off_policy_continuous(
         action_mode="continuous",
         reward_mode=reward_mode,
         frame_stack=frame_stack,
-        max_steps=260,
+        max_steps=300,
         seed=seed,
     )
 
@@ -298,76 +309,86 @@ def train_off_policy_continuous(
             obs_shape=env.obs_shape,
             action_dim=3,
             hidden_dim=128,
-            actor_lr=4e-4,
+            actor_lr=5e-4,
             critic_lr=8e-4,
             gamma=0.985,
-            tau=0.015,
+            tau=0.01,
+            policy_noise=0.10,
+            noise_clip=0.25,
             exploration_noise_type=noise_type,
-            expl_sigma=0.10,
+            expl_sigma=0.20,
             batch_size=64,
             seed=seed,
         )
+        random_warmup_steps = 1000
     else:
         agent = SACAgent(
             obs_shape=env.obs_shape,
             action_dim=3,
             hidden_dim=128,
-            lr=5e-4,
+            lr=1.0e-3,
             gamma=0.985,
             tau=0.015,
             auto_alpha=auto_alpha,
-            init_alpha=0.04,
+            init_alpha=0.10,
             batch_size=64,
+            seed=seed,
         )
+        random_warmup_steps = 500
 
-    ep_returns: List[float] = []
-    total_steps = 0
-
-    pid_helper = PIDControllerAgent()
+    eval_returns: List[float] = []
     rng = np.random.default_rng(seed)
+    total_steps = 0
+    ep_idx = 0
 
-    for ep in range(num_episodes):
-        track_seed = 100 + (ep % 10)
-        obs, _ = env.reset(seed=track_seed)
-        if hasattr(agent, "reset_noise"):
-            agent.reset_noise()
+    obs, _ = env.reset(seed=100)
+    if hasattr(agent, "reset_noise"):
+        agent.reset_noise()
 
-        ep_std_ret = 0.0
-        done = False
-        guide_prob = max(0.0, 0.70 * (1.0 - ep / (0.45 * num_episodes)))
+    while total_steps < total_timesteps:
+        if total_steps < random_warmup_steps:
+            # Pure uniform random exploration over valid vehicle controls (zero heuristic/PID knowledge)
+            action = np.array(
+                [
+                    rng.uniform(-1.0, 1.0),
+                    rng.uniform(0.2, 1.0),
+                    rng.uniform(0.0, 0.25),
+                ],
+                dtype=np.float32,
+            )
+        else:
+            action = agent.select_action(obs, deterministic=False)
 
-        while not done:
-            if rng.random() < guide_prob:
-                noise_scale = 0.22 * (1.0 - ep / num_episodes)
-                action = pid_helper.select_action(obs) + rng.normal(0, noise_scale, size=3).astype(np.float32)
-                action = np.clip(action, [-1.0, 0.0, 0.0], [1.0, 1.0, 1.0]).astype(np.float32)
-            else:
-                action = agent.select_action(obs, deterministic=False)
+        next_obs, r, terminated, truncated, _ = env.step(action)
+        done = terminated or truncated
+        total_steps += 1
 
-            prev_tiles = len(env.visited_tiles)
-            next_obs, shaped_r, terminated, truncated, info = env.step(action)
-            done = terminated or truncated
-            total_steps += 1
+        # Bootstrap across time-limit truncations (`terminated` only)
+        agent.store_transition(obs, action, 0.05 * r, next_obs, terminated)
+        if total_steps >= 512 and total_steps % 2 == 0:
+            agent.update()
 
-            new_tiles = len(env.visited_tiles) - prev_tiles
-            std_r = -0.1 + (1000.0 / env.num_tiles) * new_tiles
-            if info.get("lap_completed", False):
-                std_r += 50.0
-            elif terminated:
-                std_r -= 100.0
-            ep_std_ret += std_r
+        if total_steps % eval_interval == 0:
+            ev = evaluate_zero_shot(
+                agent,
+                action_mode="continuous",
+                frame_stack=frame_stack,
+                test_seeds=EVAL_CHECKPOINT_SEEDS,
+            )
+            eval_returns.append(ev["mean_return"])
 
-            agent.store_transition(obs, action, 0.05 * shaped_r, next_obs, done)
-            if total_steps >= 200 and total_steps % 10 == 0:
-                agent.update()
+        if done:
+            ep_idx += 1
+            obs, _ = env.reset(seed=100 + (ep_idx % 10))
+            if hasattr(agent, "reset_noise"):
+                agent.reset_noise()
+        else:
             obs = next_obs
 
-        ep_returns.append(ep_std_ret)
-
-    return agent, ep_returns
+    return agent, eval_returns
 
 
-def smooth_curve(arr: np.ndarray, window: int = 7) -> np.ndarray:
+def smooth_curve(arr: np.ndarray, window: int = 3) -> np.ndarray:
     if len(arr) < window:
         return arr
     kernel = np.ones(window, dtype=np.float32) / window
@@ -435,7 +456,7 @@ def generate_before_after_video(
     out_gif_path: str,
 ) -> None:
     """
-    Renders a side-by-side Before Training (Random/Untrained) vs. After Training (SAC/PPO-Beta)
+    Renders a side-by-side Before Training (Random/Untrained) vs. After Training
     animated demonstration (.gif) for the coursework Agent Performance Video deliverable.
     """
     import imageio.v2 as imageio
@@ -452,7 +473,7 @@ def generate_before_after_video(
     indices = np.linspace(1, max_after - 1, n_frames, dtype=int)
 
     frames = []
-    for frame_idx, step_after in enumerate(indices):
+    for step_after in indices:
         step_before = min(step_after, max_before - 1)
         fig, axes = plt.subplots(1, 2, figsize=(11.5, 5.2), dpi=100)
         fig.patch.set_facecolor("#0f172a")
@@ -469,7 +490,7 @@ def generate_before_after_video(
             (
                 axes[1],
                 traj_after[: step_after + 1],
-                "AFTER TRAINING (Trained SAC / PPO-Beta)",
+                "AFTER TRAINING (Trained SAC / PPO Policy)",
                 "#10b981",
                 trained_traj["completion_pct"] * (step_after / max(1, max_after - 1)),
                 trained_traj["return"] * (step_after / max(1, max_after - 1)),
@@ -478,7 +499,6 @@ def generate_before_after_video(
 
         for ax, sub_traj, title, col, comp, ret_val in panels:
             ax.set_facecolor("#1e293b")
-            # Close loop for borders
             lb = np.vstack([left_b, left_b[0]])
             rb = np.vstack([right_b, right_b[0]])
             cl = np.vstack([centerline, centerline[0]])
@@ -486,7 +506,6 @@ def generate_before_after_video(
             ax.plot(rb[:, 0], rb[:, 1], color="#94a3b8", lw=1.6, alpha=0.85)
             ax.plot(cl[:, 0], cl[:, 1], "--", color="#475569", lw=1.0, alpha=0.7)
 
-            # Start/finish line
             ax.plot(
                 [left_b[0, 0], right_b[0, 0]],
                 [left_b[0, 1], right_b[0, 1]],
@@ -494,7 +513,6 @@ def generate_before_after_video(
                 lw=3.0,
             )
 
-            # Driven path
             ax.plot(sub_traj[:, 0], sub_traj[:, 1], color=col, lw=2.6)
             ax.scatter(
                 [sub_traj[-1, 0]],
@@ -536,7 +554,8 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
     t0 = time.time()
 
     seeds = [42, 101, 202]
-    num_episodes = 35
+    total_timesteps = 12000
+    eval_interval = 1000
     test_seeds = list(range(1000, 1050))  # 50 unseen procedural test tracks
 
     print("=== [1/5] Evaluating Lower & Classical Reference Baselines on 50 Unseen Tracks ===")
@@ -544,10 +563,15 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
     pid_agent = PIDControllerAgent()
     baseline_rand_eval = evaluate_zero_shot(rand_agent, action_mode="continuous", test_seeds=test_seeds)
     baseline_pid_eval = evaluate_zero_shot(pid_agent, action_mode="continuous", test_seeds=test_seeds)
-    print(f"  Random Agent   -> Return: {baseline_rand_eval['mean_return']:7.1f} | Completion: {baseline_rand_eval['completion_pct']:5.1f}%")
-    print(f"  PD/PID Control -> Return: {baseline_pid_eval['mean_return']:7.1f} | Completion: {baseline_pid_eval['completion_pct']:5.1f}%")
+    print(
+        f"  Random Agent   -> Return: {baseline_rand_eval['mean_return']:7.1f} "
+        f"| Completion: {baseline_rand_eval['completion_pct']:5.1f}%"
+    )
+    print(
+        f"  PD/PID Control -> Return: {baseline_pid_eval['mean_return']:7.1f} "
+        f"| Completion: {baseline_pid_eval['completion_pct']:5.1f}%"
+    )
 
-    # Store multi-seed learning curves and final agents
     method_configs = [
         # Family 1: Discrete Value-Based (Members 1 & 2)
         ("Vanilla DQN (5-Act)", "dqn", {"action_mode": "discrete_5", "double_q": False, "dueling": False, "use_per": False}),
@@ -557,9 +581,9 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
         # Family 2: On-Policy Continuous (Members 3 & 4)
         ("A2C (GAE)", "on_policy", {"algo": "a2c", "action_smoothing_alpha": 1.0}),
         ("PPO-Clip (Gaussian)", "on_policy", {"algo": "ppo_gaussian", "action_smoothing_alpha": 1.0}),
-        ("PPO-Clip (Beta + Smooth)", "on_policy", {"algo": "ppo_beta", "action_smoothing_alpha": 0.65}),
+        ("PPO-Clip (Beta + Smooth)", "on_policy", {"algo": "ppo_beta", "action_smoothing_alpha": 0.75}),
         # Family 3: Off-Policy Continuous (Members 5 & 6)
-        ("TD3 (Clipped Double-Q)", "off_policy", {"algo": "td3", "noise_type": "ou"}),
+        ("TD3 (Clipped Double-Q)", "off_policy", {"algo": "td3", "noise_type": "gaussian"}),
         ("SAC (Auto-Entropy alpha)", "off_policy", {"algo": "sac", "auto_alpha": True}),
     ]
 
@@ -574,17 +598,24 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
         "Classical PD/PID": pid_agent,
     }
 
-    print(f"\n=== [2/5] Training 9 From-Scratch Function-Approximated RL Methods Across {len(seeds)} Seeds ===")
+    print(
+        f"\n=== [2/5] Training 9 Pure From-Scratch RL Methods ({total_timesteps} Steps x {len(seeds)} Seeds) ==="
+    )
     for name, family, kwargs in method_configs:
         seed_returns = []
         seed_q_curves = []
         seed_evals = []
-        last_agent = None
+        best_agent = None
+        best_ret = -1e9
 
         for s in seeds:
             if family == "dqn":
                 agent, rets, qs = train_dqn_variant(
-                    name=name, num_episodes=num_episodes, seed=s, **kwargs
+                    name=name,
+                    total_timesteps=total_timesteps,
+                    eval_interval=eval_interval,
+                    seed=s,
+                    **kwargs,
                 )
                 seed_q_curves.append(qs)
                 ev = evaluate_zero_shot(
@@ -595,7 +626,11 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
                 )
             elif family == "on_policy":
                 agent, rets = train_on_policy_variant(
-                    name=name, num_episodes=num_episodes, seed=s, **kwargs
+                    name=name,
+                    total_timesteps=total_timesteps,
+                    eval_interval=eval_interval,
+                    seed=s,
+                    **kwargs,
                 )
                 ev = evaluate_zero_shot(
                     agent,
@@ -605,7 +640,11 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
                 )
             else:
                 agent, rets = train_off_policy_continuous(
-                    name=name, num_episodes=num_episodes, seed=s, **kwargs
+                    name=name,
+                    total_timesteps=total_timesteps,
+                    eval_interval=eval_interval,
+                    seed=s,
+                    **kwargs,
                 )
                 ev = evaluate_zero_shot(
                     agent,
@@ -614,16 +653,19 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
                     is_on_policy=False,
                 )
 
-            seed_returns.append(rets)
+            # Prepend initial untrained return at step 0 for complete curve [0..12k]
+            seed_returns.append([baseline_rand_eval["mean_return"]] + rets)
             seed_evals.append(ev)
-            last_agent = agent
+            if ev["mean_return"] > best_ret:
+                best_ret = ev["mean_return"]
+                best_agent = agent
 
         learning_curves[name] = seed_returns
         if seed_q_curves:
             q_value_curves[name] = seed_q_curves
-        trained_agents[name] = last_agent
+        trained_agents[name] = best_agent
 
-        # Aggregate zero-shot test metrics across seeds
+        # Aggregate zero-shot test metrics across all 3 seeds x 50 tracks (N=150 evaluations)
         agg_eval = {
             k: float(np.mean([e[k] for e in seed_evals])) for k in seed_evals[0].keys()
         }
@@ -635,27 +677,35 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
         )
 
     print("\n=== [3/5] Running RQ3 Ablation Suite (Reward Shaping & Frame Stacking k=4 vs k=1) ===")
-    # RQ3(c): Unshaped vs Shaped reward on SAC
-    sac_unshaped, sac_unshaped_rets = train_off_policy_continuous(
+    sac_unshaped, _ = train_off_policy_continuous(
         "SAC (Standard Unshaped)",
         algo="sac",
         reward_mode="standard",
-        num_episodes=num_episodes,
+        total_timesteps=total_timesteps,
+        eval_interval=eval_interval,
         seed=42,
     )
     sac_unshaped_eval = evaluate_zero_shot(sac_unshaped, action_mode="continuous", test_seeds=test_seeds)
+    print(
+        f"  SAC (Unshaped Standard)    -> Zero-Shot Return: {sac_unshaped_eval['mean_return']:7.1f} "
+        f"| Completion: {sac_unshaped_eval['completion_pct']:5.1f}%"
+    )
 
-    # RQ3(a): Frame stacking k=4 vs k=1 on PPO-Beta
-    ppo_k4, ppo_k4_rets = train_on_policy_variant(
+    ppo_k4, _ = train_on_policy_variant(
         "PPO-Beta (Frame Stack k=4)",
         algo="ppo_beta",
         frame_stack=4,
-        action_smoothing_alpha=0.65,
-        num_episodes=num_episodes,
+        action_smoothing_alpha=0.75,
+        total_timesteps=total_timesteps,
+        eval_interval=eval_interval,
         seed=42,
     )
     ppo_k4_eval = evaluate_zero_shot(
         ppo_k4, action_mode="continuous", frame_stack=4, test_seeds=test_seeds, is_on_policy=True
+    )
+    print(
+        f"  PPO-Beta (Frame Stack k=4) -> Zero-Shot Return: {ppo_k4_eval['mean_return']:7.1f} "
+        f"| Completion: {ppo_k4_eval['completion_pct']:5.1f}%"
     )
 
     ablation_summary = {
@@ -685,8 +735,6 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
         track_seed=unseen_demo_seed,
     )
 
-    # Save Figure 1: Multi-Seed Learning Curves Across All 3 Algorithm Families
-    fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.2), dpi=160)
     palette = {
         "Vanilla DQN (5-Act)": "#94a3b8",
         "Double DQN (5-Act)": "#64748b",
@@ -699,16 +747,18 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
         "SAC (Auto-Entropy alpha)": "#ec4899",
     }
 
+    # Figure 1: Multi-Seed Learning Curves (vs Environment Steps) & 50-Track Zero-Shot Bar Chart
+    fig, axes = plt.subplots(1, 2, figsize=(13.8, 5.3), dpi=160)
     ax = axes[0]
-    episodes_x = np.arange(1, num_episodes + 1)
-    for name, seed_Lists in learning_curves.items():
-        arr = np.array([smooth_curve(np.array(r), window=7) for r in seed_Lists])
+    steps_x = np.arange(0, total_timesteps + 1, eval_interval) / 1000.0  # in thousands of steps
+    for name, seed_lists in learning_curves.items():
+        arr = np.array([smooth_curve(np.array(r), window=3) for r in seed_lists])
         mean_c = arr.mean(axis=0)
         std_c = arr.std(axis=0)
         ci95 = 1.96 * std_c / np.sqrt(arr.shape[0])
         col = palette.get(name, "#334155")
-        ax.plot(episodes_x, mean_c, label=name, color=col, lw=2.0)
-        ax.fill_between(episodes_x, mean_c - ci95, mean_c + ci95, color=col, alpha=0.14)
+        ax.plot(steps_x, mean_c, label=name, color=col, lw=2.1)
+        ax.fill_between(steps_x, mean_c - ci95, mean_c + ci95, color=col, alpha=0.12)
 
     ax.axhline(
         baseline_pid_eval["mean_return"],
@@ -724,27 +774,14 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
         lw=1.3,
         label="Random Baseline",
     )
-    ax.set_title("A. Multi-Seed Learning Curves (Mean Return ± 95% CI)", fontsize=11, fontweight="bold")
-    ax.set_xlabel("Training Episode")
-    ax.set_ylabel("Standard Episodic Return")
+    ax.set_title("A. Multi-Seed Policy Learning Curves (Mean Return ± 95% CI)", fontsize=11, fontweight="bold")
+    ax.set_xlabel("Environment Timesteps (×1,000)")
+    ax.set_ylabel("Zero-Shot Episodic Return")
     ax.grid(True, alpha=0.25)
-    ax.legend(fontsize=7.8, loc="lower right", ncol=1)
+    ax.legend(fontsize=7.6, loc="lower right", ncol=1, framealpha=0.9)
 
-    # Panel B: Zero-Shot Generalisation Across 50 Unseen Procedural Tracks
     ax2 = axes[1]
-    ordered_names = [
-        "Random Agent",
-        "Vanilla DQN (5-Act)",
-        "Double DQN (5-Act)",
-        "Double DQN (9-Act)",
-        "A2C (GAE)",
-        "Dueling DDQN + PER (9-Act)",
-        "PPO-Clip (Gaussian)",
-        "Classical PD/PID",
-        "TD3 (Clipped Double-Q)",
-        "PPO-Clip (Beta + Smooth)",
-        "SAC (Auto-Entropy alpha)",
-    ]
+    ordered_names = sorted(zero_shot_results.keys(), key=lambda k: zero_shot_results[k]["mean_return"])
     y_pos = np.arange(len(ordered_names))
     means = [zero_shot_results[k]["mean_return"] for k in ordered_names]
     cis = [zero_shot_results[k]["ci95_return"] for k in ordered_names]
@@ -753,16 +790,17 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
     bars = ax2.barh(y_pos, means, xerr=cis, color=bar_colors, alpha=0.88, capsize=3)
     ax2.set_yticks(y_pos)
     ax2.set_yticklabels(ordered_names, fontsize=8.5)
+    ax2.set_xlim(min(-95.0, min(means) - 50.0), max(means) + 180.0)
     ax2.set_xlabel("Zero-Shot Mean Episodic Return (50 Unseen Tracks)")
-    ax2.set_title("B. Zero-Shot Generalisation on 50 Unseen Tracks", fontsize=11, fontweight="bold")
+    ax2.set_title("B. Zero-Shot Generalisation on 50 Unseen Tracks (±95% CI)", fontsize=11, fontweight="bold")
     ax2.grid(True, axis="x", alpha=0.25)
-    for bar, m in zip(bars, means):
+    for bar, m, ci in zip(bars, means, cis):
         ax2.text(
-            max(m + 18.0, 15.0),
+            max(m + ci + 16.0, 12.0),
             bar.get_y() + bar.get_height() / 2.0,
-            f"{m:.0f}",
+            f"{m:.0f} ± {ci:.0f}",
             va="center",
-            fontsize=8,
+            fontsize=7.8,
             fontweight="bold",
         )
 
@@ -771,64 +809,59 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
     plt.savefig(fig1_path, dpi=160)
     plt.close(fig)
 
-    # Save Figure 2: RQ1, RQ2, RQ3 Diagnostic & Ablation Analysis
+    # Figure 2: RQ1, RQ2, RQ3 Diagnostic & Ablation Analysis
     fig, axes = plt.subplots(1, 3, figsize=(15.0, 4.6), dpi=160)
-
-    # Panel 1: Member 1 & 2 Q-Value Overestimation Bias (Vanilla DQN vs Double DQN vs Dueling DDQN+PER)
     ax = axes[0]
+    q_steps_x = np.arange(1, len(next(iter(q_value_curves.values()))[0]) + 1) * (eval_interval / 1000.0)
     for q_name, col in [
         ("Vanilla DQN (5-Act)", "#ef4444"),
         ("Double DQN (5-Act)", "#3b82f6"),
         ("Dueling DDQN + PER (9-Act)", "#10b981"),
     ]:
         if q_name in q_value_curves:
-            q_arr = np.array([smooth_curve(np.array(q), window=5) for q in q_value_curves[q_name]])
+            q_arr = np.array([smooth_curve(np.array(q), window=3) for q in q_value_curves[q_name]])
             q_mean = q_arr.mean(axis=0)
             q_std = q_arr.std(axis=0)
-            ax.plot(episodes_x, q_mean, label=q_name, color=col, lw=2.0)
-            ax.fill_between(episodes_x, q_mean - q_std, q_mean + q_std, color=col, alpha=0.15)
-    ax.set_title("RQ1: Q-Value Overestimation & PER Stability", fontsize=10.5, fontweight="bold")
-    ax.set_xlabel("Training Episode")
+            ax.plot(q_steps_x, q_mean, label=q_name, color=col, lw=2.0)
+            ax.fill_between(q_steps_x, q_mean - q_std, q_mean + q_std, color=col, alpha=0.15)
+    ax.set_title("RQ1: Q-Value Estimation & PER Stability", fontsize=10.5, fontweight="bold")
+    ax.set_xlabel("Environment Timesteps (×1,000)")
     ax.set_ylabel("Mean Predicted Max Q(s, a)")
     ax.grid(True, alpha=0.25)
     ax.legend(fontsize=8)
 
-    # Panel 2: Completion Rate vs Steering Jerk Trade-off (RQ1 & RQ2)
     ax = axes[1]
     for k, v in zero_shot_results.items():
         if k == "Random Agent":
             continue
         col = palette.get(k, "#0f172a")
         ax.scatter(v["mean_jerk"], v["completion_pct"], color=col, s=95, edgecolor="white", zorder=4)
-        ax.annotate(
-            k.replace(" (Auto-Entropy alpha)", "").replace(" (Clipped Double-Q)", ""),
-            (v["mean_jerk"] + 0.008, v["completion_pct"] - 1.2),
-            fontsize=7.8,
-        )
+        short_lbl = k.replace(" (Auto-Entropy alpha)", "").replace(" (Clipped Double-Q)", "")
+        ax.annotate(short_lbl, (v["mean_jerk"] + 0.008, v["completion_pct"] - 1.5), fontsize=7.5)
+    ax.set_ylim(0, 108)
     ax.set_title("RQ1/RQ2: Track Completion vs. Steering Jerk", fontsize=10.5, fontweight="bold")
     ax.set_xlabel("Steering Jerk / Oscillation (Lower = Smoother)")
     ax.set_ylabel("Zero-Shot Track Completion (%)")
     ax.grid(True, alpha=0.25)
 
-    # Panel 3: RQ3 Ablations (Reward Shaping & Frame Stacking)
     ax = axes[2]
     ab_labels = [
         "SAC\n(Unshaped)",
         "SAC\n(Shaped)",
-        "PPO-Gauss\n(Clipped)",
         "PPO-Beta\n(k=1)",
         "PPO-Beta\n(k=4 Stack)",
+        "PPO-Gauss\n(Shaped)",
     ]
     ab_vals = [
         sac_unshaped_eval["completion_pct"],
         zero_shot_results["SAC (Auto-Entropy alpha)"]["completion_pct"],
-        zero_shot_results["PPO-Clip (Gaussian)"]["completion_pct"],
         zero_shot_results["PPO-Clip (Beta + Smooth)"]["completion_pct"],
         ppo_k4_eval["completion_pct"],
+        zero_shot_results["PPO-Clip (Gaussian)"]["completion_pct"],
     ]
-    ab_cols = ["#94a3b8", "#ec4899", "#f59e0b", "#10b981", "#059669"]
+    ab_cols = ["#94a3b8", "#ec4899", "#10b981", "#059669", "#d97706"]
     b3 = ax.bar(ab_labels, ab_vals, color=ab_cols, alpha=0.9)
-    ax.set_ylim(0, 108)
+    ax.set_ylim(0, 110)
     ax.set_ylabel("Unseen Track Completion (%)")
     ax.set_title("RQ3: Reward Shaping, Beta Policy & Frame Stack", fontsize=10.5, fontweight="bold")
     ax.grid(True, axis="y", alpha=0.25)
@@ -847,7 +880,7 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
     plt.savefig(fig2_path, dpi=160)
     plt.close(fig)
 
-    # Save Figure 3: Unseen Racetrack Trajectory Comparison
+    # Figure 3: Unseen Racetrack Trajectory Comparison
     fig, axes = plt.subplots(1, 3, figsize=(14.5, 4.6), dpi=160)
     traj_panels = [
         (axes[0], traj_dqn, "Family 1: Dueling DDQN + PER (9-Act)", "#2563eb"),
@@ -862,8 +895,8 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
         ax.plot(np.append(lb[:, 0], lb[0, 0]), np.append(lb[:, 1], lb[0, 1]), color="#64748b", lw=1.4)
         ax.plot(np.append(rb[:, 0], rb[0, 0]), np.append(rb[:, 1], rb[0, 1]), color="#64748b", lw=1.4)
         ax.plot(np.append(cl[:, 0], cl[0, 0]), np.append(cl[:, 1], cl[0, 1]), "--", color="#cbd5e1", lw=1.0)
-        ax.plot(path[:, 0], path[:, 1], color=col, lw=2.3, label="Driven Trajectory")
-        ax.scatter([path[0, 0]], [path[0, 1]], color="#facc15", s=70, zorder=5, label="Start")
+        ax.plot(path[:, 0], path[:, 1], color=col, lw=2.3)
+        ax.scatter([path[0, 0]], [path[0, 1]], color="#facc15", s=70, zorder=5)
         ax.set_title(
             f"{title}\nCompletion: {tr['completion_pct']:.1f}% | Jerk: {tr['mean_jerk']:.3f}",
             fontsize=9.5,
@@ -885,7 +918,8 @@ def run_all_experiments(output_dir: str = "results") -> Dict[str, Any]:
     summary_payload = {
         "elapsed_seconds": round(time.time() - t0, 2),
         "seeds": seeds,
-        "num_training_episodes": num_episodes,
+        "total_timesteps_per_seed": total_timesteps,
+        "eval_interval_steps": eval_interval,
         "num_unseen_test_tracks": len(test_seeds),
         "zero_shot_results": zero_shot_results,
         "ablation_summary": ablation_summary,

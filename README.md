@@ -3,6 +3,8 @@
 
 [![Interactive Racetrack Simulator](https://img.shields.io/badge/Live_Demo-Interactive_Racetrack_Simulator-2563eb?style=for-the-badge)](https://jjjpk.github.io/cm52074-racetrack-rl/)
 
+> **Focused Core-4 Comparison (Recommended for Meeting & Report):** See [`CORE4_COMPARISON.md`](CORE4_COMPARISON.md) and run `python compare_core4.py` to compare **Classical PD/PID**, **Double DQN (9-Act)**, **PPO-Clip (Gaussian)**, and **SAC (Auto-Alpha)** with genuine pure-RL results (`12,000 steps × 3 seeds`, zero heuristic warmups, 50 unseen test circuits).
+
 This repository implements the complete 6-member experimental blueprint for **CM52074: Reinforcement Learning 1** (University of Bath). All core function-approximated reinforcement learning algorithms across three distinct paradigms—**Discrete Value-Based RL** (Vanilla DQN, Double DQN, Dueling DDQN + Prioritised Experience Replay), **On-Policy Continuous Actor-Critic** (A2C with GAE, PPO-Clip Gaussian, PPO-Clip Bounded Beta + EMA Action Smoothing), and **Off-Policy Continuous Actor-Critic** (TD3, SAC with Automatic Entropy Tuning)—are implemented **from scratch in PyTorch**.
 
 ---

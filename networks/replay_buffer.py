@@ -27,10 +27,12 @@ class ReplayBuffer:
         action_dim: int = 1,
         discrete_action: bool = False,
         device: str = "cpu",
+        seed: int = 42,
     ):
         self.capacity = int(capacity)
         self.device = torch.device(device)
         self.discrete_action = discrete_action
+        self.rng = np.random.default_rng(seed)
 
         self.obs_buf = np.zeros((self.capacity, *obs_shape), dtype=np.float32)
         self.next_obs_buf = np.zeros((self.capacity, *obs_shape), dtype=np.float32)
@@ -62,7 +64,7 @@ class ReplayBuffer:
         self.size = min(self.size + 1, self.capacity)
 
     def sample(self, batch_size: int) -> Tuple[torch.Tensor, ...]:
-        idxs = np.random.randint(0, self.size, size=batch_size)
+        idxs = self.rng.integers(0, self.size, size=batch_size)
         obs = torch.as_tensor(self.obs_buf[idxs], dtype=torch.float32, device=self.device)
         if self.discrete_action:
             acts = torch.as_tensor(self.act_buf[idxs], dtype=torch.long, device=self.device)
@@ -122,13 +124,14 @@ class PrioritizedReplayBuffer(ReplayBuffer):
         obs_shape: Tuple[int, ...],
         action_dim: int = 1,
         discrete_action: bool = True,
-        alpha: float = 0.6,
+        alpha: float = 0.5,
         beta_start: float = 0.4,
-        beta_frames: int = 50000,
+        beta_frames: int = 6000,
         eps: float = 1e-5,
         device: str = "cpu",
+        seed: int = 42,
     ):
-        super().__init__(capacity, obs_shape, action_dim, discrete_action, device)
+        super().__init__(capacity, obs_shape, action_dim, discrete_action, device, seed=seed)
         self.alpha = float(alpha)
         self.beta_start = float(beta_start)
         self.beta_frames = int(beta_frames)
@@ -165,10 +168,10 @@ class PrioritizedReplayBuffer(ReplayBuffer):
         for i in range(batch_size):
             low = segment * i
             high = segment * (i + 1)
-            s = np.random.uniform(low, high)
+            s = self.rng.uniform(low, high)
             data_idx, p = self.tree.get_leaf(s)
             if data_idx >= self.size:
-                data_idx = np.random.randint(0, self.size)
+                data_idx = int(self.rng.integers(0, self.size))
                 p = max(self.tree.tree[data_idx + self.capacity - 1], 1e-6)
             idxs[i] = data_idx
             priorities[i] = max(p, 1e-8)
@@ -189,7 +192,7 @@ class PrioritizedReplayBuffer(ReplayBuffer):
         return obs, acts, rews, next_obs, dones, weights_t, idxs
 
     def update_priorities(self, idxs: np.ndarray, td_errors: np.ndarray) -> None:
-        priorities = np.abs(td_errors) + self.eps
+        priorities = np.clip(np.abs(td_errors) + self.eps, 1e-5, 5.0)
         for idx, p in zip(idxs, priorities):
             p_val = float(p)
             self.max_priority = max(self.max_priority, p_val)

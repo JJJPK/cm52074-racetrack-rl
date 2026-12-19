@@ -84,8 +84,9 @@ class DQNFamilyAgent:
                 discrete_action=True,
                 alpha=per_alpha,
                 beta_start=per_beta_start,
-                beta_frames=eps_decay_steps * 2,
+                beta_frames=max(3000, eps_decay_steps),
                 device=device,
+                seed=seed,
             )
         else:
             self.buffer = ReplayBuffer(
@@ -93,6 +94,7 @@ class DQNFamilyAgent:
                 obs_shape=obs_shape,
                 discrete_action=True,
                 device=device,
+                seed=seed,
             )
 
         self.total_steps = 0
@@ -123,7 +125,7 @@ class DQNFamilyAgent:
         self.buffer.add(obs, int(action), float(reward), next_obs, done)
 
     def update(self) -> Dict[str, float]:
-        if self.buffer.size < max(self.batch_size, 256):
+        if self.buffer.size < max(self.batch_size, 512):
             return {}
 
         self.update_count += 1
@@ -146,15 +148,15 @@ class DQNFamilyAgent:
 
         td_errors = q_target - q_pred
         elementwise_loss = F.smooth_l1_loss(q_pred, q_target, reduction="none")
-        # Margin regularizer (Hester et al., 2018) to prevent action oscillation in 9-action space
-        with torch.no_grad():
-            good_mask = (rews > 0.0).float()
-        margin_loss = F.cross_entropy(q_all, acts, reduction="none") * good_mask
-        reg_weight = 0.25 if self.dueling else (0.12 if self.double_q else 0.03)
-        loss = torch.mean(weights * (elementwise_loss + reg_weight * margin_loss))
+        loss = torch.mean(weights * elementwise_loss)
 
         self.optimizer.zero_grad()
         loss.backward()
+        if self.dueling:
+            # Wang et al. (2016) Section 3.1: rescale shared encoder gradients by 1/sqrt(2)
+            for p in self.q_net.encoder.parameters():
+                if p.grad is not None:
+                    p.grad.data.mul_(0.70710678)
         nn.utils.clip_grad_norm_(self.q_net.parameters(), max_norm=5.0)
         self.optimizer.step()
 

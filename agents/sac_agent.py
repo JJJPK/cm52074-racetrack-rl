@@ -40,6 +40,7 @@ class SACAgent:
         batch_size: int = 64,
         buffer_capacity: int = 50000,
         device: str = "cpu",
+        seed: int = 42,
     ):
         self.obs_shape = obs_shape
         self.action_dim = action_dim
@@ -69,6 +70,7 @@ class SACAgent:
             action_dim=action_dim,
             discrete_action=False,
             device=device,
+            seed=seed,
         )
 
     @property
@@ -92,7 +94,7 @@ class SACAgent:
         self.buffer.add(obs, action, float(reward), next_obs, done)
 
     def update(self) -> Dict[str, float]:
-        if self.buffer.size < max(self.batch_size, 256):
+        if self.buffer.size < max(self.batch_size, 512):
             return {}
 
         obs, acts, rews, next_obs, dones, _, _ = self.buffer.sample(self.batch_size)
@@ -112,14 +114,11 @@ class SACAgent:
         nn.utils.clip_grad_norm_(self.critic.parameters(), max_norm=5.0)
         self.critic_opt.step()
 
-        # Actor update via reparameterisation trick with Q-filter stabilization
+        # Pure SAC reparameterised actor update
         new_acts, log_prob = self.actor.sample(obs, deterministic=False)
         q1_new, q2_new = self.critic(obs, new_acts)
         min_q_new = torch.min(q1_new, q2_new)
-        with torch.no_grad():
-            min_q_buf = torch.min(current_q1.detach(), current_q2.detach())
-            q_filter = (min_q_buf > min_q_new.detach()).float().unsqueeze(-1)
-        actor_loss = (alpha_t * log_prob - min_q_new).mean() + 0.40 * (q_filter * (new_acts - acts).pow(2)).mean()
+        actor_loss = (alpha_t * log_prob - min_q_new).mean()
 
         self.actor_opt.zero_grad()
         actor_loss.backward()
@@ -133,9 +132,9 @@ class SACAgent:
             self.alpha_opt.zero_grad()
             alpha_loss.backward()
             self.alpha_opt.step()
-            # Keep alpha within stable range [0.005, 1.0]
+            # Keep alpha within stable range [0.005, 0.5]
             with torch.no_grad():
-                self.log_alpha.clamp_(np.log(0.005), np.log(1.0))
+                self.log_alpha.clamp_(np.log(0.005), np.log(0.5))
             alpha_loss_val = float(alpha_loss.item())
 
         # Polyak soft target update

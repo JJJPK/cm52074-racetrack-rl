@@ -7,7 +7,7 @@ Implements Option C (Two-Stage Hybrid Progression) from the Project Blueprint:
   state space (|S| = infinity), with frame-stacking support (k=1 or k=4).
 - Stage 2 (`obs_mode="pixels"`): 84 x 84 x k top-down grayscale image observations
   (compatible with both our fast procedural spline circuit renderer and Gymnasium's
-  Box2D `CarRacing-v3` when `backend="box2d"` is selected).
+  Box2D `CarRacing-v3` via `CarRacingV3Wrapper`).
 - Action Modes:
   - `discrete_5`: 5 discrete actions (Coast, Left, Right, Gas, Brake)
   - `discrete_9`: 9 fine-grained discrete actions (adds combined cornering actions)
@@ -440,11 +440,10 @@ class RacetrackEnv:
 
         if self.obs_mode == "features":
             half_w = 0.5 * self.track_width
-            # Lookahead track curvatures at +3, +8, +15, +25 tiles ahead
+            # Lookahead track curvatures at +3, +8, +15 tiles ahead
             c1 = float(self.circuit.curvatures[(tile_idx + 3) % self.num_tiles]) * 15.0
             c2 = float(self.circuit.curvatures[(tile_idx + 8) % self.num_tiles]) * 15.0
             c3 = float(self.circuit.curvatures[(tile_idx + 15) % self.num_tiles]) * 15.0
-            c4 = float(self.circuit.curvatures[(tile_idx + 25) % self.num_tiles]) * 15.0
 
             lidar = self._compute_lidar(lat_offset, heading_err, tile_idx)
 
